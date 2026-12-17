@@ -167,8 +167,9 @@ Evaluated on `150` base adversarial cases (`50` exact cross-rescuer clones, `50`
 | `artifacts/demo_shelter_batch.json` | 0.021 |
 | **Total Artifacts on Disk** | **11.587 MB** |
 
-- **Peak Inference `tracemalloc` RAM:** `3.148 MB`
-- **Single-Request CPU Latency (100 runs, zero-DataFrame `build_adoption_tabular_dict`):**
-  - `p50 = 78.78 ms` | `p95 = 97.21 ms`
-  - **Component Breakdown (`p50`):** `feature_prep = 3.19 ms` | `model_a = 10.75 ms` | `model_b_hygiene = 11.27 ms` | `model_c_trustshield = 50.75 ms`
+- **Peak Inference `tracemalloc` RAM:** `3.148 MB` (`215.47 MB` full process RSS after 10 live requests)
+- **Single-Request CPU Latency:**
+  - Live `score_single_listing` (`stress_test.py`, pure-NumPy TrustShield): `p50 = 26.53 ms` | `p95 = 37.34 ms`
+  - Full `e519acb` pipeline benchmark (100 runs, incl. Model B 12-flag + `compute_image_heuristics`): `p50 = 78.78 ms` | `p95 = 97.21 ms`
+  - **Component Breakdown (`p50`, `e519acb`):** `feature_prep = 3.19 ms` | `model_a = 10.75 ms` | `model_b_hygiene = 11.27 ms` | `model_c_trustshield = 50.75 ms`
 - **Estimated Monthly Hosting / Inference Cost (per 1,000 active users):** `$0.00` (CPU-only free tier: Streamlit Community Cloud / Hugging Face Spaces).

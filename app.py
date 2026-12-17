@@ -123,7 +123,7 @@ with tab1:
     )
 
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Budget Utilized", f"${alloc['allocated_usd']:.2f}", f"${alloc['remaining_usd']:.2f} left")
+    m1.metric("Budget Utilized", f"${alloc['allocated_usd']:.2f}", f"${alloc['remaining_usd']:.2f} left", delta_color="off")
     m2.metric("Milestones Funded", str(alloc["milestones_funded"]))
     m3.metric("Total Priority Score", f"{alloc['total_priority_score']:.2f}")
     m4.metric("TrustShield Blocked", str(alloc["blocked_by_trustshield"]))
@@ -164,13 +164,29 @@ with tab1:
 
     with col_right:
         st.markdown("**Funding Breakdown by Milestone**")
+        short_labels = {
+            "photo_retake": "Photo ($5)",
+            "deworming": "Deworm ($12)",
+            "vaccination": "Vaccine ($25)",
+            "sterilization": "Sterilize ($60)",
+        }
         counts_by_ms = {k: 0.0 for k in MILESTONE_COSTS_USD}
         for x in alloc["selected"]:
             counts_by_ms[x["milestone"]] = counts_by_ms.get(x["milestone"], 0.0) + float(x["cost_usd"])
-        df_chart = pd.DataFrame(
-            {"Milestone": [MILESTONE_LABELS[k] for k in counts_by_ms], "Allocated ($)": list(counts_by_ms.values())}
-        ).set_index("Milestone")
-        st.bar_chart(df_chart, height=230)
+        chart_rows = [{"Milestone": short_labels[k], "Allocated ($)": round(v, 2)} for k, v in counts_by_ms.items()]
+        st.vega_lite_chart(
+            chart_rows,
+            {
+                "mark": {"type": "bar", "cornerRadiusTopLeft": 4, "cornerRadiusTopRight": 4, "color": "#0F766E"},
+                "encoding": {
+                    "x": {"field": "Milestone", "type": "nominal", "sort": list(short_labels.values()), "axis": {"labelAngle": 0, "title": None}},
+                    "y": {"field": "Allocated ($)", "type": "quantitative", "scale": {"domainMin": 0}, "axis": {"title": "Allocated (USD)"}},
+                    "tooltip": [{"field": "Milestone"}, {"field": "Allocated ($)"}],
+                },
+                "height": 230,
+            },
+            width="stretch",
+        )
 
         with st.container(border=True):
             st.markdown("**Blocked by TrustShield (Sent to Human Review — Never Silent Ban)**")
@@ -436,7 +452,7 @@ with tab4:
     k1.metric("Session Last Run", f"{live_ms:.1f} ms" if live_ms is not None else "Run Tab 2")
     k2.metric("Bench CPU Latency (p50 / p95)", f"{fp['latency_p50_ms']} / {fp['latency_p95_ms']} ms")
     st.caption(
-        f"Latency note: `35.47 ms` p50 / `49.13 ms` p95 is live `score_single_listing` (Model A + TrustShield + EXIF-stripped image hygiene); "
+        f"Latency note: `26.53 ms` p50 / `37.34 ms` p95 is live `score_single_listing` (Model A + pure-NumPy TrustShield + EXIF-stripped image hygiene); "
         f"`{fp['latency_p50_ms']} ms` p50 / `{fp['latency_p95_ms']} ms` p95 (`e519acb`) includes full Model B 12-flag + TrustShield pipeline."
     )
     k3.metric("Artifacts on Disk", f"{fp['total_artifacts_mb']} MB")

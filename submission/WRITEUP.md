@@ -62,7 +62,7 @@ We strictly keep `petfinder-adoption-prediction` (`n = 14,993`) and `petfinder-p
 
 - **Artifact & Memory Footprint:** `11.587 MB` total artifacts on disk; `215.47 MB` full process RSS after 10 live requests (`3.148 MB` `tracemalloc` inference delta) — ~21% of a 1 GB free container.
 - **CPU Latency:** `26.53 ms` p50 / `37.34 ms` p95 for live `score_single_listing` (`stress_test.py` with pure-NumPy TrustShield); `78.78 ms` p50 / `97.21 ms` p95 for the full `e519acb` pipeline benchmark.
-- **Unit Economics (per 1,000 Monthly Active Users):** **`$0.00/mo`** on Streamlit Community Cloud / Hugging Face Spaces CPU free tier (`~$0.00–$1.50/mo` on Cloud Run scale-to-zero fallback). Even modest shelter activity (e.g., 50 `$2` Rescue Cards + 10 `$50` sponsor pledges = `$600/mo` gross volume) yields `$30/mo` at a 5% platform fee—over **95% gross margin** after compute.
+- **Unit Economics (per 1,000 Monthly Active Users):** **`$0.00/mo`** on Streamlit Community Cloud / Hugging Face Spaces CPU free tier (`~$0.00–$1.50/mo` on Cloud Run scale-to-zero fallback). Even modest shelter activity (e.g., 50 `$2` Rescue Cards + 10 `$50` sponsor pledges = `$600/mo` gross volume) yields `$30/mo` at a 5% platform fee—over **95% infra + inference margin** (payment-processor gateway fees such as Stripe/FPX, typically ~1.5%–3.5%, are separate or donor/sponsor-covered).
 
 ---
 
