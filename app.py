@@ -34,7 +34,7 @@ st.set_page_config(
 
 
 @st.cache_resource
-def get_artifacts() -> dict[str, Any]:
+def get_artifacts(cache_version: str = "v2_no_cython") -> dict[str, Any]:
     return load_artifacts(ROOT)
 
 
