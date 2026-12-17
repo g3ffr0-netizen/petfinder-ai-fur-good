@@ -160,12 +160,21 @@ def main() -> None:
     # ------------------------------------------------------------------
     # 1. Load Data & Build Leakage-Safe Folds (local or /kaggle/input)
     # ------------------------------------------------------------------
-    adopt_dir = ROOT / "data/raw/adoption"
-    if not adopt_dir.exists() and Path("/kaggle/input/petfinder-adoption-prediction").exists():
-        adopt_dir = Path("/kaggle/input/petfinder-adoption-prediction")
-    paw_dir = ROOT / "data/raw/pawpularity"
-    if not paw_dir.exists() and Path("/kaggle/input/petfinder-pawpularity-score").exists():
-        paw_dir = Path("/kaggle/input/petfinder-pawpularity-score")
+    adopt_candidates = [
+        ROOT / "data/raw/adoption",
+        Path("/kaggle/input/competitions/petfinder-ai-fur-good/petfinder-adoption-prediction"),
+        Path("/kaggle/input/petfinder-ai-fur-good/petfinder-adoption-prediction"),
+        Path("/kaggle/input/petfinder-adoption-prediction"),
+    ]
+    adopt_dir = next((p for p in adopt_candidates if p.exists()), adopt_candidates[0])
+
+    paw_candidates = [
+        ROOT / "data/raw/pawpularity",
+        Path("/kaggle/input/competitions/petfinder-ai-fur-good/petfinder-pawpularity-score"),
+        Path("/kaggle/input/petfinder-ai-fur-good/petfinder-pawpularity-score"),
+        Path("/kaggle/input/petfinder-pawpularity-score"),
+    ]
+    paw_dir = next((p for p in paw_candidates if p.exists()), paw_candidates[0])
 
     tr_a = pd.read_csv(adopt_dir / "train/train.csv" if (adopt_dir / "train/train.csv").exists() else adopt_dir / "train.csv")
     te_a = pd.read_csv(adopt_dir / "test/test.csv" if (adopt_dir / "test/test.csv").exists() else adopt_dir / "test.csv")
