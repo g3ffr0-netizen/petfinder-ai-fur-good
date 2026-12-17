@@ -7,9 +7,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from PIL import Image
-from sklearn.ensemble import IsolationForest
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
 
 from src.features import (
     BASE_TABULAR_COLS,
@@ -37,7 +35,9 @@ class TrustShieldDetector:
     ref_tfidf: Any
     ref_hashes: np.ndarray
     ref_rescuers: np.ndarray
-    iso_forest: IsolationForest
+    iso_median: np.ndarray
+    iso_scale: np.ndarray
+    iso_threshold: float
     iso_cols: list[str]
     iso_col_idx: list[int]
     known_photo_dhashes: list[str]
@@ -77,20 +77,23 @@ class TrustShieldDetector:
             "medical_ready_count",
         ]
         iso_col_idx = [_ALL_TAB_COLS.index(c) for c in iso_cols]
-        iso = IsolationForest(
-            n_estimators=100,
-            contamination=0.03,
-            random_state=42,
-            n_jobs=2,
-        )
-        iso.fit(tab[iso_cols].to_numpy(dtype=np.float32))
+        X_iso = tab[iso_cols].to_numpy(dtype=np.float32)
+        iso_median = np.median(X_iso, axis=0).astype(np.float32)
+        mad = np.median(np.abs(X_iso - iso_median), axis=0)
+        std = np.std(X_iso, axis=0)
+        iso_scale = np.maximum(np.maximum(1.4826 * mad, std), 1.0).astype(np.float32)
+        z = (X_iso - iso_median) / iso_scale
+        raw_scores = np.sqrt(np.mean(z ** 2, axis=1))
+        iso_threshold = float(np.quantile(raw_scores, 0.97))
 
         return cls(
             vectorizer=vec,
             ref_tfidf=ref_tfidf,
             ref_hashes=hashes,
             ref_rescuers=rescuers,
-            iso_forest=iso,
+            iso_median=iso_median,
+            iso_scale=iso_scale,
+            iso_threshold=iso_threshold,
             iso_cols=iso_cols,
             iso_col_idx=iso_col_idx,
             known_photo_dhashes=[],
@@ -172,10 +175,9 @@ class TrustShieldDetector:
         )
 
         tab_arr = build_adoption_tabular_dict(row, include_engineered=True)
-        iso_score = float(
-            -self.iso_forest.decision_function(tab_arr[:, self.iso_col_idx])[0]
-        )
-        iso_anomaly = iso_score > 0.08
+        z = (tab_arr[0, self.iso_col_idx] - self.iso_median) / self.iso_scale
+        iso_score = float(np.sqrt(np.mean(z ** 2)))
+        iso_anomaly = iso_score > self.iso_threshold
 
         photo_dup = False
         photo_issues: list[str] = []
