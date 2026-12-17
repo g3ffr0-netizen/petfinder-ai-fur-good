@@ -1,7 +1,7 @@
 # FurMatch Shield: Zero-Cost AI Fundraising, Anti-Abuse Gate & Rescue Card Studio
 
-- **Live Sandbox App:** `[LIVE_URL]`
-- **Public GitHub Repository:** `[GITHUB_URL]`
+- **Live Sandbox App:** https://petfinder-ai-fur-good-6klj3qgws6hgcm37ybjp87.streamlit.app/
+- **Public GitHub Repository:** https://github.com/g3ffr0-netizen/petfinder-ai-fur-good
 - **3-Minute Demo Video:** `[VIDEO_URL]`
 - **Target Tracks:** Main Track ($35k) + Budget Deployment ($5k) + Community Engagement ($5k) + Premium Feature ($5k)
 
@@ -31,21 +31,28 @@ We strictly keep `petfinder-adoption-prediction` (`n = 14,993`) and `petfinder-p
 - **Model B (Pawpularity & Photo-Hygiene):**
   - **97.26%** (`9,640 / 9,912`) of Pawpularity rows share duplicate 12-flag binary vectors (`R² = 0.00086`, `RMSE 20.5821`). Because unauthenticated `train.zip` image download returned `HTTP 404`, live image checks are honestly framed as **deterministic CPU photo-hygiene rules** (Laplacian blur, brightness, contrast, center sharpness, edge density, warmth, `64-bit dHash`), not Pawpularity predictors.
 - **Model C (TrustShield):**
-  - Leetspeak-normalized MD5 + `float32` TF-IDF cosine distinguishes **benign same-rescuer boilerplate** from **cross-rescuer clones**, paired with `IsolationForest`, tabular contradiction rules, and off-platform spam cues.
+  - Leetspeak-normalized MD5 + `float32` TF-IDF cosine distinguishes **benign same-rescuer boilerplate** from **cross-rescuer clones**, paired with a pure-NumPy robust MAD/STD z-score outlier scorer (zero Cython `Tree` pickle fragility), tabular contradiction rules, and off-platform spam cues.
   - Evaluated on `180` synthetic adversarial cases (`150` base + `30` harder leetspeak/flipped-contradiction/spam cases) + `50` real same-rescuer boilerplate controls: **Precision `0.9945`**, **Recall `1.0000`** (`1.0000` on both exact clones and harder cases), **F1 `0.9972`**, **Boilerplate FPR `2.0%`**.
 
 ---
 
-## 3. Impact, Viability & Sustainability (30%)
+## 3. Impact, Viability, Integration & Payer Motivations (30%)
 
-- **Who Pays & Why:** Pet-food brands and veterinary clinics sponsor milestone pools for verified, itemized CSR impact and clinic foot-traffic; micro-supporters unlock `$2` digital EN/BM Rescue Cards (100% digital, zero physical merch).
+- **Three Distinct Payer Motivations:**
+  1. **Pet-Food & Retail Brands (CSR Pools):** Sponsor verified care milestones in exchange for itemized pet-level impact receipts (`SBX-...`) and co-branded Rescue Card sponsor strips.
+  2. **Veterinary Clinics (Care-Voucher Co-Funding):** Co-fund vaccinations ($25), deworming ($12), and sterilization ($60) to drive local clinic foot-traffic and long-term adopter wellness retention.
+  3. **Micro-Supporters (`$2` Rescue Card Studio):** Unlock shareable EN/BM makeover PNG cards with 100% digital fulfillment (zero physical merch overhead).
+- **PetFinder.my Drop-In Integration Path:**
+  1. **Intake Webhook (`<30 ms` CPU):** PetFinder.my calls `score_single_listing` on listing create/edit to attach `P(Speed==4)`, `low_conf_flag`, and TrustShield's `PASS / CAUTION / HOLD_REVIEW` status.
+  2. **Human Review Queue:** `HOLD_REVIEW` listings pause sponsor eligibility until moderator sign-off—never silent-banning legitimate shelters using boilerplate templates.
+  3. **Profile Care Widget:** High-risk `PASS` listings surface the Milestone Match care tag and `$2` Rescue Card share action directly on PetFinder.my pet pages.
 - **Module D Confounding Transparency:** Controlling for `RescuerID` fixed effects + covariates (`Type`, `Age`, `Breed1==307`, `Quantity`, `Fee`, `Health`) shrinks `photo_retake` observational shift from `+0.1126` raw to `+0.0240`, while `vaccination` (`-0.0944`) and `sterilization` (`-0.1806`) remain negative due to older-pet selection. Therefore, the allocator ranks verified pets by **Care-Milestone Priority Score** (calibrated long-stay risk) rather than causal claims, and displays observational tags purely as non-causal context.
 
 ---
 
 ## 4. Functionality, UX & Security Hardening (20%)
 
-- **4-Tab Mobile-Friendly Flow:** `Milestone Match` -> `Rescuer Intake & TrustShield` -> `$2 Rescue Card Studio` -> `Cost, Margin & Validation Ledger`.
+- **4-Tab Mobile-Friendly Flow:** `Milestone Match` → `Rescuer Intake & TrustShield` → `$2 Rescue Card Studio` → `Cost, Margin & Validation Ledger`.
 - **Hardened Against Abuse (`8/8` Adversarial Stress Tests Passed):**
   - `50,000+`-char text bombs, Unicode/BM+EN text, XSS/SQLi payloads (zero `unsafe_allow_html`), `>5 MB` / corrupted / fake-PNG rejections, full EXIF/GPS stripping on JPEG/PNG/WEBP uploads, `15/min` session rate limiter, hidden anti-bot honeypot, and strict sandbox pledge validation.
 
@@ -53,9 +60,9 @@ We strictly keep `petfinder-adoption-prediction` (`n = 14,993`) and `petfinder-p
 
 ## 5. Operating Cost & Margin (10%)
 
-- **Artifact & Memory Footprint:** `11.587 MB` total artifacts on disk; `215.47 MB` full process RSS after 10 live requests (`3.148 MB` `tracemalloc` inference delta) — comfortably inside free-tier `~1 GB` RAM.
-- **CPU Latency:** `35.47 ms` p50 / `49.13 ms` p95 for live `score_single_listing` (`stress_test.py`: Model A + TrustShield + EXIF-stripped image hygiene); `78.78 ms` p50 / `97.21 ms` p95 for the full `e519acb` pipeline benchmark (incl. Model B 12-flag + full TrustShield).
-- **Monthly Cost per 1,000 Active Users:** **`$0.00/mo`** on Streamlit Community Cloud / Hugging Face Spaces CPU free tier (`~$0.00–$1.50/mo` on Cloud Run scale-to-zero fallback, breaking even at `~$25` gross monthly pledges under a 6% platform fee).
+- **Artifact & Memory Footprint:** `11.587 MB` total artifacts on disk; `215.47 MB` full process RSS after 10 live requests (`3.148 MB` `tracemalloc` inference delta) — ~21% of a 1 GB free container.
+- **CPU Latency:** `26.53 ms` p50 / `37.34 ms` p95 for live `score_single_listing` (`stress_test.py` with pure-NumPy TrustShield); `78.78 ms` p50 / `97.21 ms` p95 for the full `e519acb` pipeline benchmark.
+- **Unit Economics (per 1,000 Monthly Active Users):** **`$0.00/mo`** on Streamlit Community Cloud / Hugging Face Spaces CPU free tier (`~$0.00–$1.50/mo` on Cloud Run scale-to-zero fallback). Even modest shelter activity (e.g., 50 `$2` Rescue Cards + 10 `$50` sponsor pledges = `$600/mo` gross volume) yields `$30/mo` at a 5% platform fee—over **95% gross margin** after compute.
 
 ---
 

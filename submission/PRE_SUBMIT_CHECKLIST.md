@@ -12,10 +12,10 @@
 - [x] `submission/WRITEUP.md` is strictly `< 1,500` words and matches `ML_REPORT.md` + `model_metadata.json` + Tab 4 of `app.py`.
 
 ## 2. Public GitHub & Free-Tier App Deploy
-- [ ] Create public GitHub repository (e.g., `petfinder-ai-fur-good`) under MIT License.
-- [ ] Push branch `feat/app-deploy` (or merge to `main` and push): `git push -u origin main`.
-- [ ] Deploy on **Streamlit Community Cloud** (`https://share.streamlit.io`) — select **Python 3.12**, entry point `app.py`, CPU-only, zero secrets needed.
-- [ ] Smoke-test the live `[LIVE_URL]` across all 4 tabs (slider `$50 -> $350`, sample intake, PNG card download, Tab 4 metrics).
+- [x] Create public GitHub repository (`https://github.com/g3ffr0-netizen/petfinder-ai-fur-good`) under MIT License.
+- [x] Merge to `main` and push: `git push -u origin main`.
+- [x] Deploy on **Streamlit Community Cloud** (`https://petfinder-ai-fur-good-6klj3qgws6hgcm37ybjp87.streamlit.app/`).
+- [ ] Smoke-test the live URL across all 4 tabs (slider `$50 -> $350`, sample intake, PNG card download, Tab 4 metrics).
 
 ## 3. Public Kaggle Notebook Upload
 - [ ] Create/upload `notebooks/train_and_eval.ipynb` as a public Kaggle Notebook.
