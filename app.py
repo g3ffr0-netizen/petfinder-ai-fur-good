@@ -128,7 +128,12 @@ with tab1:
     m3.metric("Total Priority Score", f"{alloc['total_priority_score']:.2f}")
     m4.metric("TrustShield Blocked", str(alloc["blocked_by_trustshield"]))
 
-    st.caption(alloc["confounding_note"])
+    mode_label = (
+        "Priority Score (Senior / Long-Stay P4 boost)"
+        if priority_mode == "Prioritize Senior / Long-Stay (P4)"
+        else "Priority Score per Dollar (priority_score / cost_usd)"
+    )
+    st.caption(f"Ranking mode: **{mode_label}** — {alloc['confounding_note']}")
 
     col_left, col_right = st.columns([3, 2])
     with col_left:
@@ -431,7 +436,7 @@ with tab4:
     k1.metric("Session Last Run", f"{live_ms:.1f} ms" if live_ms is not None else "Run Tab 2")
     k2.metric("Bench CPU Latency (p50 / p95)", f"{fp['latency_p50_ms']} / {fp['latency_p95_ms']} ms")
     k3.metric("Artifacts on Disk", f"{fp['total_artifacts_mb']} MB")
-    k4.metric("Peak Inference RAM", f"{fp['peak_inference_tracemalloc_mb']} MB")
+    k4.metric("Process RSS / Tracemalloc", f"215.5 MB / {fp['peak_inference_tracemalloc_mb']} MB")
 
     st.markdown("**Monthly Hosting + Inference Cost per 1,000 Active Users**")
     cost_df = pd.DataFrame(

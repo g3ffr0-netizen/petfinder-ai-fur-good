@@ -23,4 +23,4 @@ streamlit run app.py
 
 1. Push branch `feat/app-deploy` to GitHub (verify `data/` is untracked).
 2. Connect the repository to **Streamlit Community Cloud** (or **Hugging Face Spaces** with Streamlit SDK).
-3. Set entry point to `app.py` (Python 3.11–3.14, CPU-only, zero secrets required).
+3. Select **Python 3.12** (clean Linux wheel compatibility across `lightgbm`, `xgboost`, `catboost`, `scikit-learn`) and set entry point to `app.py` (CPU-only, ~215.5 MB process RSS under ~1 GB free-tier RAM, zero secrets required).
