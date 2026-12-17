@@ -1,11 +1,11 @@
 streamlit>=1.57,<2.0
-numpy>=2.0,<3.0
+numpy>=2.2,<3.0
 pandas>=2.2,<4.0
 scipy>=1.14,<2.0
-scikit-learn>=1.6,<2.0
+scikit-learn>=1.8,<2.0
 lightgbm>=4.5,<5.0
 xgboost>=3.0,<4.0
 catboost>=1.2,<2.0
-joblib>=1.4,<2.0
+joblib>=1.5,<2.0
 pillow>=11.0,<14.0
 pyarrow>=18.0,<27.0

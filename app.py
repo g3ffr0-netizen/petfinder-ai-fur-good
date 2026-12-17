@@ -435,6 +435,10 @@ with tab4:
     live_ms = st.session_state["last_inference_ms"]
     k1.metric("Session Last Run", f"{live_ms:.1f} ms" if live_ms is not None else "Run Tab 2")
     k2.metric("Bench CPU Latency (p50 / p95)", f"{fp['latency_p50_ms']} / {fp['latency_p95_ms']} ms")
+    st.caption(
+        f"Latency note: `35.47 ms` p50 / `49.13 ms` p95 is live `score_single_listing` (Model A + TrustShield + EXIF-stripped image hygiene); "
+        f"`{fp['latency_p50_ms']} ms` p50 / `{fp['latency_p95_ms']} ms` p95 (`e519acb`) includes full Model B 12-flag + TrustShield pipeline."
+    )
     k3.metric("Artifacts on Disk", f"{fp['total_artifacts_mb']} MB")
     k4.metric("Process RSS / Tracemalloc", f"215.5 MB / {fp['peak_inference_tracemalloc_mb']} MB")
 

@@ -54,7 +54,7 @@ We strictly keep `petfinder-adoption-prediction` (`n = 14,993`) and `petfinder-p
 ## 5. Operating Cost & Margin (10%)
 
 - **Artifact & Memory Footprint:** `11.587 MB` total artifacts on disk; `215.47 MB` full process RSS after 10 live requests (`3.148 MB` `tracemalloc` inference delta) — comfortably inside free-tier `~1 GB` RAM.
-- **CPU Latency:** `78.78 ms` p50 / `97.21 ms` p95 full pipeline (`35.47 ms` p50 / `49.13 ms` p95 live `score_single_listing` without synthetic image generation).
+- **CPU Latency:** `35.47 ms` p50 / `49.13 ms` p95 for live `score_single_listing` (`stress_test.py`: Model A + TrustShield + EXIF-stripped image hygiene); `78.78 ms` p50 / `97.21 ms` p95 for the full `e519acb` pipeline benchmark (incl. Model B 12-flag + full TrustShield).
 - **Monthly Cost per 1,000 Active Users:** **`$0.00/mo`** on Streamlit Community Cloud / Hugging Face Spaces CPU free tier (`~$0.00–$1.50/mo` on Cloud Run scale-to-zero fallback, breaking even at `~$25` gross monthly pledges under a 6% platform fee).
 
 ---
