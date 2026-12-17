@@ -562,6 +562,36 @@ def main() -> None:
         "CatBoost (12 Flags Only)": _eval_model_b(oof_b_cat),
     }
 
+    # If raw Pawpularity train images are mounted (e.g. on Kaggle), benchmark real CPU image features
+    paw_img_dir = paw_dir / "train"
+    model_b_image_benchmarks: dict[str, Any] = {}
+    if paw_img_dir.exists():
+        feat_keys = [
+            "width", "height", "aspect_ratio", "blur_laplacian_var",
+            "center_vs_border_sharpness", "edge_density", "brightness_mean",
+            "contrast_std", "saturation_mean", "color_warmth",
+        ]
+        img_rows, dhashes_b = [], []
+        for pid in tr_b["Id"]:
+            with Image.open(paw_img_dir / f"{pid}.jpg") as im_b:
+                hb = compute_image_heuristics(im_b)
+            img_rows.append([hb[k] for k in feat_keys])
+            dhashes_b.append(hb["dhash_64"])
+        X_b_img = np.array(img_rows, dtype=np.float32)
+        X_b_both = np.hstack([X_b, X_b_img])
+        for lbl_b, X_use_b in [("CPU Image Features Only", X_b_img), ("12 Flags + CPU Image Features", X_b_both)]:
+            oof_bi_lgb = np.zeros(len(tr_b), dtype=np.float64)
+            oof_bi_cat = np.zeros(len(tr_b), dtype=np.float64)
+            for fold in range(5):
+                tr_i, va_i = np.where(folds_b != fold)[0], np.where(folds_b == fold)[0]
+                m1 = lgb.LGBMRegressor(n_estimators=250, learning_rate=0.04, num_leaves=15, min_child_samples=30, random_state=SEED, n_jobs=N_JOBS, verbose=-1).fit(X_use_b[tr_i], y_b[tr_i])
+                oof_bi_lgb[va_i] = np.clip(m1.predict(X_use_b[va_i]), 1.0, 100.0)
+                m2 = CatBoostRegressor(iterations=300, learning_rate=0.04, depth=4, random_seed=SEED, thread_count=N_JOBS, verbose=0).fit(X_use_b[tr_i], y_b[tr_i])
+                oof_bi_cat[va_i] = np.clip(m2.predict(X_use_b[va_i]), 1.0, 100.0)
+            model_b_image_benchmarks[lbl_b] = _eval_model_b(0.5 * oof_bi_lgb + 0.5 * oof_bi_cat)
+        model_b_image_benchmarks["exact_dhash_duplicates"] = int(pd.Series(dhashes_b).duplicated().sum())
+        print("MODEL_B_REAL_IMAGES:", json.dumps(model_b_image_benchmarks))
+
     # Synthetic image heuristics check
     img_sharp = Image.new("RGB", (320, 240), (180, 140, 100))
     dr = ImageDraw.Draw(img_sharp)
@@ -976,8 +1006,13 @@ def main() -> None:
         "model_a_qwk_comparison": qwk_comparison,
         "model_a_calibration_bins": cal_bins,
         "model_a_slices": slices,
-        "model_b_image_status": "blocked_http_404_unauthenticated_uses_deterministic_photo_hygiene_rules",
+        "model_b_image_status": (
+            "mounted_and_benchmarked_cpu_image_features"
+            if model_b_image_benchmarks
+            else "blocked_http_404_unauthenticated_uses_deterministic_photo_hygiene_rules"
+        ),
         "model_b_benchmarks": model_b_benchmarks,
+        "model_b_image_benchmarks": model_b_image_benchmarks,
         "model_b_collision_ceiling": {
             "total_rows": int(len(tr_b)),
             "duplicate_12flag_vectors": int(tr_b.duplicated(subset=PAWPULARITY_FLAG_COLS).sum()),
