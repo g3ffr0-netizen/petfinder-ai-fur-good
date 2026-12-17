@@ -2,7 +2,7 @@
 
 - **Live Sandbox App:** https://petfinder-ai-fur-good-6klj3qgws6hgcm37ybjp87.streamlit.app/
 - **Public GitHub Repository:** https://github.com/g3ffr0-netizen/petfinder-ai-fur-good
-- **3-Minute Demo Video:** `[VIDEO_URL]`
+- **3-Minute Demo Video:** https://youtu.be/iBjQ9xSrihQ
 - **Target Tracks:** Main Track ($35k) + Budget Deployment ($5k) + Community Engagement ($5k) + Premium Feature ($5k)
 
 ---
