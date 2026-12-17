@@ -136,6 +136,60 @@ def build_adoption_tabular(
     return out
 
 
+def build_adoption_tabular_dict(
+    row: dict[str, Any],
+    include_engineered: bool = True,
+) -> np.ndarray:
+    """Fast zero-DataFrame single-row feature builder matching build_adoption_tabular."""
+    base = [float(row.get(c, 0) or 0) for c in BASE_TABULAR_COLS]
+    if not include_engineered:
+        return np.array([base], dtype=np.float32)
+
+    name = str(row.get("Name") or "").strip()
+    desc = str(row.get("Description") or "").strip()
+    letters = [ch for ch in desc if ch.isalpha()]
+    upper_ratio = (sum(1 for ch in letters if ch.isupper()) / len(letters)) if letters else 0.0
+    digit_count = min(50, sum(1 for ch in desc if ch.isdigit()))
+    excl_count = min(30, desc.count("!"))
+
+    age = base[1]
+    breed1 = base[2]
+    breed2 = base[3]
+    vacc = base[10]
+    dew = base[11]
+    ster = base[12]
+    qty = max(1.0, base[14])
+    fee = base[15]
+    vid = base[17]
+    photo = base[18]
+
+    med_ready = float((vacc == 1) + (dew == 1) + (ster == 1))
+    med_unk = float((vacc == 3) + (dew == 3) + (ster == 3))
+
+    eng = [
+        1.0 if len(name) > 0 else 0.0,
+        float(min(80, len(name))),
+        float(min(5000, len(desc))),
+        float(min(1000, len(desc.split()))),
+        float(excl_count),
+        float(upper_ratio),
+        float(digit_count),
+        1.0 if _CONTACT_RE.search(desc) else 0.0,
+        1.0 if fee <= 0 else 0.0,
+        float(fee / qty),
+        1.0 if base[14] > 1 else 0.0,
+        1.0 if age <= 3 else 0.0,
+        1.0 if age >= 72 else 0.0,
+        1.0 if breed2 > 0 else 0.0,
+        1.0 if (breed1 == 307 or breed2 > 0) else 0.0,
+        med_ready,
+        med_unk,
+        float(photo + vid),
+        1.0 if photo > 0 else 0.0,
+    ]
+    return np.array([base + eng], dtype=np.float32)
+
+
 def compute_dhash64(img: Image.Image) -> str:
     """Compute 64-bit difference hash (dHash) using Pillow + NumPy."""
     gray = ImageOps.exif_transpose(img).convert("L").resize((9, 8), Image.Resampling.BILINEAR)

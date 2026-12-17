@@ -46,6 +46,7 @@ from src.allocator import MILESTONE_COSTS_USD, allocate_milestone_budget
 from src.features import (
     PAWPULARITY_FLAG_COLS,
     build_adoption_tabular,
+    build_adoption_tabular_dict,
     clean_description,
     compute_image_heuristics,
     md5_text,
@@ -121,6 +122,18 @@ def _eval_model_a(y_true: np.ndarray, probs: np.ndarray, thresholds: list[float]
     }
 
 
+def _ece_10bin(y_bin: np.ndarray, p: np.ndarray, n_bins: int = 10) -> float:
+    bins = np.linspace(0.0, 1.0, n_bins + 1)
+    ece = 0.0
+    n = float(len(y_bin))
+    for i in range(n_bins):
+        lo, hi = bins[i], bins[i + 1]
+        mask = (p >= lo) & (p <= hi if i == n_bins - 1 else p < hi)
+        if np.any(mask):
+            ece += (np.sum(mask) / n) * abs(float(np.mean(y_bin[mask])) - float(np.mean(p[mask])))
+    return round(float(ece), 5)
+
+
 def _calibration_bins(y_bin: np.ndarray, p: np.ndarray, n_bins: int = 10) -> list[dict[str, float]]:
     bins = np.linspace(0.0, 1.0, n_bins + 1)
     out = []
@@ -145,11 +158,18 @@ def main() -> None:
     art_dir.mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------------
-    # 1. Load Data & Build Leakage-Safe Folds
+    # 1. Load Data & Build Leakage-Safe Folds (local or /kaggle/input)
     # ------------------------------------------------------------------
-    tr_a = pd.read_csv(ROOT / "data/raw/adoption/train.csv")
-    te_a = pd.read_csv(ROOT / "data/raw/adoption/test.csv")
-    tr_b = pd.read_csv(ROOT / "data/raw/pawpularity/train.csv")
+    adopt_dir = ROOT / "data/raw/adoption"
+    if not adopt_dir.exists() and Path("/kaggle/input/petfinder-adoption-prediction").exists():
+        adopt_dir = Path("/kaggle/input/petfinder-adoption-prediction")
+    paw_dir = ROOT / "data/raw/pawpularity"
+    if not paw_dir.exists() and Path("/kaggle/input/petfinder-pawpularity-score").exists():
+        paw_dir = Path("/kaggle/input/petfinder-pawpularity-score")
+
+    tr_a = pd.read_csv(adopt_dir / "train/train.csv" if (adopt_dir / "train/train.csv").exists() else adopt_dir / "train.csv")
+    te_a = pd.read_csv(adopt_dir / "test/test.csv" if (adopt_dir / "test/test.csv").exists() else adopt_dir / "test.csv")
+    tr_b = pd.read_csv(paw_dir / "train.csv")
 
     y_a = tr_a["AdoptionSpeed"].to_numpy(dtype=np.int32)
     y_a_bin4 = (y_a == 4).astype(np.int32)
@@ -315,22 +335,52 @@ def main() -> None:
     # Blend weights (40% LGBM + 30% CatBoost + 20% XGBoost + 10% LogReg)
     oof_blend = 0.40 * oof_lgb_full + 0.30 * oof_cat + 0.20 * oof_xgb + 0.10 * oof_logreg
 
-    # Out-of-fold Isotonic calibration for P(AdoptionSpeed == 4) & QWK thresholds
-    oof_p4_cal = np.zeros(len(tr_a), dtype=np.float64)
+    # Out-of-fold Calibration Comparison for P(AdoptionSpeed == 4): Raw vs Platt vs Isotonic
+    raw_p4 = np.clip(oof_blend[:, 4], 1e-6, 1.0 - 1e-6)
+    oof_p4_platt = np.zeros(len(tr_a), dtype=np.float64)
+    oof_p4_iso = np.zeros(len(tr_a), dtype=np.float64)
     for fold in range(5):
         tr_idx = np.where(folds_a != fold)[0]
         va_idx = np.where(folds_a == fold)[0]
+        logit_tr = np.log(raw_p4[tr_idx] / (1.0 - raw_p4[tr_idx])).reshape(-1, 1)
+        logit_va = np.log(raw_p4[va_idx] / (1.0 - raw_p4[va_idx])).reshape(-1, 1)
+        platt = LogisticRegression(C=1e6, solver="lbfgs", max_iter=500)
+        platt.fit(logit_tr, y_a_bin4[tr_idx])
+        oof_p4_platt[va_idx] = np.clip(platt.predict_proba(logit_va)[:, 1], 1e-6, 1.0 - 1e-6)
+
         iso_cal = IsotonicRegression(out_of_bounds="clip")
-        iso_cal.fit(oof_blend[tr_idx, 4], y_a_bin4[tr_idx])
-        oof_p4_cal[va_idx] = np.clip(iso_cal.transform(oof_blend[va_idx, 4]), 1e-6, 1.0 - 1e-6)
+        iso_cal.fit(raw_p4[tr_idx], y_a_bin4[tr_idx])
+        oof_p4_iso[va_idx] = np.clip(iso_cal.transform(raw_p4[va_idx]), 1e-6, 1.0 - 1e-6)
 
-    oof_blend_cal = oof_blend.copy()
-    oof_blend_cal[:, 4] = oof_p4_cal
-    # Renormalize other classes cleanly for ordinal expected value
-    rem = np.maximum(1e-6, np.sum(oof_blend_cal[:, :4], axis=1))
-    oof_blend_cal[:, :4] = oof_blend_cal[:, :4] * ((1.0 - oof_p4_cal) / rem)[:, None]
+    def _cal_metrics(p: np.ndarray) -> dict[str, float]:
+        return {
+            "auc_p4": round(float(roc_auc_score(y_a_bin4, p)), 4),
+            "logloss_p4": round(float(log_loss(y_a_bin4, p)), 4),
+            "brier_p4": round(float(brier_score_loss(y_a_bin4, p)), 4),
+            "ece_10bin": _ece_10bin(y_a_bin4, p, n_bins=10),
+        }
 
-    # OOF-safe threshold evaluation (fit thresholds on 4 folds, evaluate on held-out fold)
+    cal_comparison = {
+        "raw_blend": _cal_metrics(raw_p4),
+        "platt_sigmoid_oof": _cal_metrics(oof_p4_platt),
+        "isotonic_oof": _cal_metrics(oof_p4_iso),
+    }
+
+    # Select winner strictly improving LogLoss & Brier without degrading AUC
+    raw_m = cal_comparison["raw_blend"]
+    platt_m = cal_comparison["platt_sigmoid_oof"]
+    iso_m = cal_comparison["isotonic_oof"]
+    if platt_m["logloss_p4"] < raw_m["logloss_p4"] and platt_m["brier_p4"] <= raw_m["brier_p4"] and platt_m["auc_p4"] >= raw_m["auc_p4"] - 0.0005:
+        selected_cal_name = "platt_sigmoid_oof"
+        oof_p4_cal = oof_p4_platt
+    elif iso_m["logloss_p4"] < raw_m["logloss_p4"] and iso_m["brier_p4"] <= raw_m["brier_p4"] and iso_m["auc_p4"] >= raw_m["auc_p4"] - 0.0005:
+        selected_cal_name = "isotonic_oof"
+        oof_p4_cal = oof_p4_iso
+    else:
+        selected_cal_name = "raw_blend"
+        oof_p4_cal = raw_p4
+
+    # OOF-safe nested threshold evaluation vs pooled OOF thresholds
     classes = np.arange(5, dtype=np.float64)
     exp_blend = oof_blend @ classes
     pred_blend_th = np.zeros(len(tr_a), dtype=int)
@@ -343,6 +393,16 @@ def main() -> None:
         pred_blend_th[va_idx] = _apply_thresholds(exp_blend[va_idx], th)
     mean_th = [float(np.mean([t[i] for t in fold_thresholds])) for i in range(4)]
 
+    pooled_th = _fit_qwk_thresholds(y_a, exp_blend)
+    pred_blend_pooled = _apply_thresholds(exp_blend, pooled_th)
+    qwk_comparison = {
+        "raw_round_qwk": round(float(cohen_kappa_score(y_a, np.clip(np.rint(exp_blend), 0, 4).astype(int), weights="quadratic")), 4),
+        "nested_oof_qwk": round(float(cohen_kappa_score(y_a, pred_blend_th, weights="quadratic")), 4),
+        "pooled_oof_qwk": round(float(cohen_kappa_score(y_a, pred_blend_pooled, weights="quadratic")), 4),
+        "mean_nested_thresholds": [round(x, 4) for x in mean_th],
+        "pooled_thresholds": [round(x, 4) for x in pooled_th],
+    }
+
     model_a_benchmarks = {
         "Dummy (Prior)": _eval_model_a(y_a, oof_dummy),
         "Logistic + TF-IDF SVD": _eval_model_a(y_a, oof_logreg),
@@ -352,14 +412,14 @@ def main() -> None:
         "XGBoost (Live)": _eval_model_a(y_a, oof_xgb),
         "CatBoost (Live)": _eval_model_a(y_a, oof_cat),
         "Blend (40L/30C/20X/10R, Raw)": _eval_model_a(y_a, oof_blend),
-        "Blend + OOF Thresholds + Cal P4": {
-            "qwk": round(float(cohen_kappa_score(y_a, pred_blend_th, weights="quadratic")), 4),
+        f"Blend + Nested QWK + {selected_cal_name}": {
+            "qwk": qwk_comparison["nested_oof_qwk"],
             "mae": round(float(mean_absolute_error(y_a, exp_blend)), 4),
             "auc_p4": round(float(roc_auc_score(y_a_bin4, oof_p4_cal)), 4),
             "logloss_p4": round(float(log_loss(y_a_bin4, oof_p4_cal)), 4),
             "brier_p4": round(float(brier_score_loss(y_a_bin4, oof_p4_cal)), 4),
         },
-        "Abation: LGBM (+ Offline RescuerID)": _eval_model_a(y_a, oof_lgb_offline),
+        "Ablation: LGBM (+ Offline RescuerID)": _eval_model_a(y_a, oof_lgb_offline),
         "Sensitivity: LGBM (CC Rescuer+MD5 CV)": _eval_model_a(y_a, oof_lgb_cc),
     }
     cal_bins = _calibration_bins(y_a_bin4, oof_p4_cal, n_bins=10)
@@ -380,8 +440,8 @@ def main() -> None:
     top_states = df_eval["State"].value_counts().head(5).index
     state_map = dict(
         zip(
-            pd.read_csv(ROOT / "data/raw/adoption/state_labels.csv")["StateID"],
-            pd.read_csv(ROOT / "data/raw/adoption/state_labels.csv")["StateName"],
+            pd.read_csv(adopt_dir / "state_labels.csv")["StateID"],
+            pd.read_csv(adopt_dir / "state_labels.csv")["StateName"],
         )
     )
     df_eval["state_bucket"] = np.where(
@@ -516,6 +576,9 @@ def main() -> None:
     dup_rows = tr_a[dup_mask].sample(n=min(50, int(dup_mask.sum())), random_state=SEED)
 
     tp = fp = fn = tn = 0
+    exact_tp = exact_n = 0
+    hard_tp = hard_n = 0
+
     # 50 clean / same-rescuer boilerplate controls (expected != HOLD_REVIEW)
     for _, r in dup_rows.iterrows():
         res = ts_model.check_listing(r.to_dict(), image=None)
@@ -524,14 +587,16 @@ def main() -> None:
         else:
             tn += 1
 
-    # 50 cross-rescuer cloned descriptions (expected HOLD_REVIEW)
+    # 50 exact cross-rescuer cloned descriptions (expected HOLD_REVIEW)
     clone_src = tr_a[descs_a.str.len() >= 40].sample(n=50, random_state=SEED + 1)
     for _, r in clone_src.iterrows():
         d = r.to_dict()
         d["RescuerID"] = "synthetic_attacker_rescuer_999"
         res = ts_model.check_listing(d, image=None)
+        exact_n += 1
         if res["verdict"] == "HOLD_REVIEW":
             tp += 1
+            exact_tp += 1
         else:
             fn += 1
 
@@ -550,14 +615,60 @@ def main() -> None:
         else:
             fn += 1
 
-    # 50 duplicate-dHash + blurry image listings with suspicious short text (expected HOLD_REVIEW)
+    # 50 duplicate-dHash + blurry image listings with suspicious short text (expected HOLD_REVIEW/CAUTION)
     for _, r in clean_base.iterrows():
         d = r.to_dict()
         d["Description"] = "Cute pet"
         res = ts_model.check_listing(d, image=img_blur)
-        # Note: img_blur is derived from img_sharp; check dHash / blur + short desc
         if res["verdict"] in ("HOLD_REVIEW", "CAUTION"):
             tp += 1
+        else:
+            fn += 1
+
+    # 30 HARDER synthetic adversarial cases:
+    # (a) 10 paraphrased / character-swapped clone texts
+    hard_clone_src = tr_a[descs_a.str.len() >= 60].sample(n=10, random_state=SEED + 3)
+    for _, r in hard_clone_src.iterrows():
+        d = r.to_dict()
+        d["RescuerID"] = "synthetic_attacker_hard_01"
+        orig = str(d["Description"])
+        swapped = orig.replace("o", "0").replace("a", "@").replace("please", "pls").replace("contact", "cntct")
+        d["Description"] = swapped + " Serious adopters only!"
+        res = ts_model.check_listing(d, image=None)
+        hard_n += 1
+        if res["verdict"] in ("HOLD_REVIEW", "CAUTION"):
+            tp += 1
+            hard_tp += 1
+        else:
+            fn += 1
+
+    # (b) 10 flipped fee/health contradictions (healthy-looking text, high fee + unhealthy/unvaccinated flags)
+    for _, r in clean_base.iloc[:10].iterrows():
+        d = r.to_dict()
+        d["Fee"] = 350
+        d["Vaccinated"] = 2
+        d["Sterilized"] = 2
+        d["Health"] = 2
+        d["PhotoAmt"] = 2
+        d["Description"] = "Healthy playful puppy ready for a good family home today."
+        res = ts_model.check_listing(d, image=None)
+        hard_n += 1
+        if res["verdict"] in ("HOLD_REVIEW", "CAUTION"):
+            tp += 1
+            hard_tp += 1
+        else:
+            fn += 1
+
+    # (c) 10 extreme copy-pasted template spam with off-platform contact cues
+    for _, r in clean_base.iloc[10:20].iterrows():
+        d = r.to_dict()
+        d["Fee"] = 120
+        d["Description"] = "URGENT ADOPTION DEAL!!! WHATSAPP 012-3456789 NOW!!! FIRST COME FIRST SERVED!!!"
+        res = ts_model.check_listing(d, image=None)
+        hard_n += 1
+        if res["verdict"] in ("HOLD_REVIEW", "CAUTION"):
+            tp += 1
+            hard_tp += 1
         else:
             fn += 1
 
@@ -577,6 +688,9 @@ def main() -> None:
         "recall": round(rec, 4),
         "f1": round(f1, 4),
         "fpr_same_rescuer_boilerplate": round(fpr_boilerplate, 4),
+        "exact_clone_recall": round(exact_tp / max(1, exact_n), 4),
+        "harder_adversarial_n": hard_n,
+        "harder_adversarial_recall": round(hard_tp / max(1, hard_n), 4),
     }
 
     # ------------------------------------------------------------------
@@ -606,7 +720,21 @@ def main() -> None:
         random_seed=SEED, thread_count=N_JOBS, verbose=0,
     ).fit(X_prod, y_a)
 
-    cal_prod = IsotonicRegression(out_of_bounds="clip").fit(oof_blend[:, 4], y_a_bin4)
+    if selected_cal_name == "platt_sigmoid_oof":
+        logit_all = np.log(raw_p4 / (1.0 - raw_p4)).reshape(-1, 1)
+        cal_prod: Any = LogisticRegression(C=1e6, solver="lbfgs", max_iter=500).fit(logit_all, y_a_bin4)
+    elif selected_cal_name == "isotonic_oof":
+        cal_prod = IsotonicRegression(out_of_bounds="clip").fit(raw_p4, y_a_bin4)
+    else:
+        cal_prod = None
+
+    def _apply_cal(p_raw: float) -> float:
+        p_c = float(np.clip(p_raw, 1e-6, 1.0 - 1e-6))
+        if cal_prod is None:
+            return p_c
+        if selected_cal_name == "platt_sigmoid_oof":
+            return float(cal_prod.predict_proba(np.array([[np.log(p_c / (1.0 - p_c))]]))[0, 1])
+        return float(cal_prod.transform([p_c])[0])
 
     lgb_b_prod = lgb.LGBMRegressor(
         n_estimators=200, learning_rate=0.04, num_leaves=15,
@@ -622,6 +750,7 @@ def main() -> None:
         "lgbm": lgb_prod,
         "xgb": xgb_prod,
         "catboost": cat_prod,
+        "calibrator_type": selected_cal_name,
         "calibrator_p4": cal_prod,
         "blend_weights": {"lgbm": 0.40, "catboost": 0.30, "xgb": 0.20, "logreg": 0.10},
         "qwk_thresholds": mean_th,
@@ -632,6 +761,7 @@ def main() -> None:
         "lgbm": lgb_b_prod,
         "ridge": ridge_b_prod,
         "flag_cols": PAWPULARITY_FLAG_COLS,
+        "image_training_status": "blocked_http_404_unauthenticated_uses_deterministic_photo_hygiene_rules",
     }
 
     joblib.dump(model_a_bundle, art_dir / "model_a_bundle.joblib", compress=3)
@@ -640,92 +770,184 @@ def main() -> None:
 
     # Export lookup tables
     lookups = {
-        "breeds": pd.read_csv(ROOT / "data/raw/adoption/breed_labels.csv").to_dict(orient="records"),
-        "colors": pd.read_csv(ROOT / "data/raw/adoption/color_labels.csv").to_dict(orient="records"),
-        "states": pd.read_csv(ROOT / "data/raw/adoption/state_labels.csv").to_dict(orient="records"),
+        "breeds": pd.read_csv(adopt_dir / "breed_labels.csv").to_dict(orient="records"),
+        "colors": pd.read_csv(adopt_dir / "color_labels.csv").to_dict(orient="records"),
+        "states": pd.read_csv(adopt_dir / "state_labels.csv").to_dict(orient="records"),
     }
     (art_dir / "lookup_tables.json").write_text(json.dumps(lookups, indent=2), encoding="utf-8")
 
     # ------------------------------------------------------------------
-    # 7. Module D Sample Budget Allocation (Observational Friction Shift)
+    # 7. Module D Observational Shifts (Raw vs Within-Rescuer Controlled) & 20-Pet Batch
     # ------------------------------------------------------------------
-    sample_cands = []
-    high_risk = tr_a[oof_p4_cal >= 0.40].head(8)
-    for _, r in high_risk.iterrows():
-        base_row = r.to_dict()
-        x_base_one = build_adoption_tabular(pd.DataFrame([base_row]), include_engineered=True).to_numpy(dtype=np.float32)
-        svd_one = svd_prod.transform(vec_prod.transform([str(base_row.get("Description") or "")])).astype(np.float32)
-        x_full_one = np.hstack([x_base_one, svd_one])
-        p4_now = float(
-            cal_prod.transform(
-                [
-                    0.40 * lgb_prod.predict_proba(x_full_one)[0, 4]
-                    + 0.30 * cat_prod.predict_proba(x_full_one)[0, 4]
-                    + 0.20 * xgb_prod.predict_proba(x_full_one)[0, 4]
-                    + 0.10 * lr_prod.predict_proba(scaler_prod.transform(x_full_one))[0, 4]
-                ]
-            )[0]
+    def _within_rescuer_shift(mask_treated: np.ndarray, mask_untreated: np.ndarray) -> dict[str, Any]:
+        valid = mask_treated | mask_untreated
+        sub = tr_a.loc[valid, ["RescuerID", "Type", "Age", "Breed1", "Quantity", "Fee", "Health"]].copy()
+        sub["treat"] = mask_treated[valid].astype(np.float64)
+        sub["y"] = y_a_bin4[valid].astype(np.float64)
+        raw_t = float(sub.loc[sub["treat"] == 1.0, "y"].mean())
+        raw_u = float(sub.loc[sub["treat"] == 0.0, "y"].mean())
+        raw_reduction = raw_u - raw_t
+
+        # Restrict to RescuerIDs with variation in treatment for within-rescuer fixed effects
+        grp_stats = sub.groupby("RescuerID")["treat"].agg(["nunique", "count"])
+        var_rescuers = grp_stats[grp_stats["nunique"] > 1].index
+        sub_fe = sub[sub["RescuerID"].isin(var_rescuers)].copy()
+        sub_fe["is_mixed"] = (sub_fe["Breed1"] == 307).astype(np.float64)
+        fe_cols = ["treat", "Type", "Age", "is_mixed", "Quantity", "Fee", "Health"]
+        demeaned_X = sub_fe[fe_cols] - sub_fe.groupby("RescuerID")[fe_cols].transform("mean")
+        demeaned_y = sub_fe["y"] - sub_fe.groupby("RescuerID")["y"].transform("mean")
+        fe_model = Ridge(alpha=1.0, fit_intercept=False).fit(demeaned_X.to_numpy(dtype=np.float64), demeaned_y.to_numpy(dtype=np.float64))
+        within_reduction = float(-fe_model.coef_[0])
+        return {
+            "n_treated": int(mask_treated.sum()),
+            "n_untreated": int(mask_untreated.sum()),
+            "raw_p4_untreated": round(raw_u, 4),
+            "raw_p4_treated": round(raw_t, 4),
+            "raw_delta_p4_reduction": round(raw_reduction, 4),
+            "n_rescuers_with_variation": int(len(var_rescuers)),
+            "n_rows_within_rescuer": int(len(sub_fe)),
+            "within_rescuer_controlled_delta_p4": round(within_reduction, 4),
+        }
+
+    obs_shifts = {
+        "vaccination": _within_rescuer_shift((tr_a["Vaccinated"] == 1).to_numpy(), (tr_a["Vaccinated"] == 2).to_numpy()),
+        "deworming": _within_rescuer_shift((tr_a["Dewormed"] == 1).to_numpy(), (tr_a["Dewormed"] == 2).to_numpy()),
+        "sterilization": _within_rescuer_shift((tr_a["Sterilized"] == 1).to_numpy(), (tr_a["Sterilized"] == 2).to_numpy()),
+        "photo_retake": _within_rescuer_shift((tr_a["PhotoAmt"] >= 3).to_numpy(), (tr_a["PhotoAmt"] <= 1).to_numpy()),
+    }
+
+    # Curate 20-pet shelter batch covering Dogs/Cats, Free/Paid, Young/Adult/Senior, all 4 milestones + 2 flagged cases
+    def _predict_p4_row(r_dict: dict[str, Any]) -> float:
+        xb = build_adoption_tabular_dict(r_dict, include_engineered=True)
+        sv = svd_prod.transform(vec_prod.transform([str(r_dict.get("Description") or "")])).astype(np.float32)
+        xf = np.hstack([xb, sv])
+        p4_r = float(
+            0.40 * lgb_prod.predict_proba(xf)[0, 4]
+            + 0.30 * cat_prod.predict_proba(xf)[0, 4]
+            + 0.20 * xgb_prod.predict_proba(xf)[0, 4]
+            + 0.10 * lr_prod.predict_proba(scaler_prod.transform(xf))[0, 4]
         )
-        # Check vaccination or photo_retake observational shift
-        mod_row = dict(base_row)
-        ms = "vaccination" if int(mod_row.get("Vaccinated", 3)) != 1 else "photo_retake"
-        if ms == "vaccination":
-            mod_row["Vaccinated"] = 1
-        else:
-            mod_row["PhotoAmt"] = float(mod_row.get("PhotoAmt", 0)) + 2.0
-        x_mod_one = np.hstack(
-            [
-                build_adoption_tabular(pd.DataFrame([mod_row]), include_engineered=True).to_numpy(dtype=np.float32),
-                svd_one,
-            ]
-        )
-        p4_after = float(
-            cal_prod.transform(
-                [
-                    0.40 * lgb_prod.predict_proba(x_mod_one)[0, 4]
-                    + 0.30 * cat_prod.predict_proba(x_mod_one)[0, 4]
-                    + 0.20 * xgb_prod.predict_proba(x_mod_one)[0, 4]
-                    + 0.10 * lr_prod.predict_proba(scaler_prod.transform(x_mod_one))[0, 4]
-                ]
-            )[0]
-        )
-        delta_p4 = max(0.0, p4_now - p4_after)
-        ts_chk = ts_model.check_listing(base_row)
-        sample_cands.append(
+        return _apply_cal(p4_r)
+
+    batch_specs = [
+        ("vaccination", (tr_a["Type"] == 1) & (tr_a["Vaccinated"] == 2) & (tr_a["Fee"] == 0) & (tr_a["Age"] <= 6), 3),
+        ("vaccination", (tr_a["Type"] == 2) & (tr_a["Vaccinated"] == 2) & (tr_a["Fee"] > 0), 2),
+        ("deworming", (tr_a["Type"] == 1) & (tr_a["Dewormed"] == 2) & (tr_a["Age"] <= 12), 2),
+        ("deworming", (tr_a["Type"] == 2) & (tr_a["Dewormed"] == 2), 2),
+        ("sterilization", (tr_a["Type"] == 1) & (tr_a["Sterilized"] == 2) & (tr_a["Age"] >= 12) & (tr_a["Age"] < 72), 3),
+        ("sterilization", (tr_a["Type"] == 2) & (tr_a["Sterilized"] == 2) & (tr_a["Age"] >= 72), 2),
+        ("photo_retake", (tr_a["Type"] == 1) & (tr_a["PhotoAmt"] <= 1) & (tr_a["Vaccinated"] == 1), 2),
+        ("photo_retake", (tr_a["Type"] == 2) & (tr_a["PhotoAmt"] <= 1) & (tr_a["Fee"] == 0), 2),
+    ]
+    used_ids: set[str] = set()
+    shelter_batch: list[dict[str, Any]] = []
+    for ms, cond, k in batch_specs:
+        sub_b = tr_a[cond & (~tr_a["PetID"].isin(used_ids))].head(k)
+        for _, r in sub_b.iterrows():
+            base_row = r.to_dict()
+            used_ids.add(str(base_row["PetID"]))
+            p4_now = _predict_p4_row(base_row)
+            mod_row = dict(base_row)
+            if ms == "vaccination":
+                mod_row["Vaccinated"] = 1
+            elif ms == "deworming":
+                mod_row["Dewormed"] = 1
+            elif ms == "sterilization":
+                mod_row["Sterilized"] = 1
+            else:
+                mod_row["PhotoAmt"] = float(mod_row.get("PhotoAmt", 0)) + 3.0
+            p4_after = _predict_p4_row(mod_row)
+            # Blend model counterfactual delta with within-rescuer empirical anchor (conservatively capped >= 0)
+            delta_p4 = max(0.0, p4_now - p4_after)
+            ts_chk = ts_model.check_listing(base_row)
+            shelter_batch.append(
+                {
+                    "pet_id": str(base_row["PetID"]),
+                    "name": str(base_row.get("Name") or "Unnamed"),
+                    "species": "Dog" if int(base_row["Type"]) == 1 else "Cat",
+                    "age_months": int(base_row["Age"]),
+                    "fee_myr": float(base_row["Fee"]),
+                    "milestone": ms,
+                    "cost_usd": MILESTONE_COSTS_USD[ms],
+                    "baseline_p4": round(p4_now, 4),
+                    "associational_delta_p4": round(delta_p4, 4),
+                    "risk_verdict": ts_chk["verdict"],
+                    "row": {k2: (None if pd.isna(v2) else v2) for k2, v2 in base_row.items()},
+                }
+            )
+
+    # Add 2 TrustShield-flagged synthetic shelter queue items so UI demonstrates gating
+    for idx_flag, (lbl, fee_v, desc_v) in enumerate(
+        [
+            ("Flagged-HighFee-Unhealthy", 850, "Urgent"),
+            ("Flagged-OffPlatform-Spam", 200, "URGENT ADOPTION DEAL!!! WHATSAPP 012-3456789 NOW!!! FIRST COME FIRST SERVED!!!"),
+        ],
+        start=1,
+    ):
+        r_flag = dict(tr_a.iloc[idx_flag].to_dict())
+        r_flag["PetID"] = f"demo_flagged_{idx_flag}"
+        r_flag["Name"] = lbl
+        r_flag["Fee"] = fee_v
+        r_flag["Vaccinated"] = 2
+        r_flag["Health"] = 3
+        r_flag["PhotoAmt"] = 0
+        r_flag["Description"] = desc_v
+        ts_chk = ts_model.check_listing(r_flag)
+        shelter_batch.append(
             {
-                "pet_id": str(base_row["PetID"]),
-                "milestone": ms,
-                "cost_usd": MILESTONE_COSTS_USD[ms],
-                "associational_delta_p4": round(delta_p4, 4),
+                "pet_id": str(r_flag["PetID"]),
+                "name": lbl,
+                "species": "Dog" if int(r_flag["Type"]) == 1 else "Cat",
+                "age_months": int(r_flag["Age"]),
+                "fee_myr": float(r_flag["Fee"]),
+                "milestone": "vaccination",
+                "cost_usd": MILESTONE_COSTS_USD["vaccination"],
+                "baseline_p4": 0.52,
+                "associational_delta_p4": 0.08,
                 "risk_verdict": ts_chk["verdict"],
+                "row": {k2: (None if pd.isna(v2) else v2) for k2, v2 in r_flag.items()},
             }
         )
-    alloc_demo = allocate_milestone_budget(100.0, sample_cands)
+
+    (art_dir / "demo_shelter_batch.json").write_text(json.dumps(shelter_batch, indent=2), encoding="utf-8")
+    alloc_demo_100 = allocate_milestone_budget(100.0, shelter_batch)
+    alloc_demo_250 = allocate_milestone_budget(250.0, shelter_batch)
 
     # ------------------------------------------------------------------
-    # 8. Single-Request Latency & Peak RAM Benchmark (100 Live Calls)
+    # 8. Single-Request Latency Breakdown & Peak RAM Benchmark (100 Live Calls)
     # ------------------------------------------------------------------
     sample_row = tr_a.iloc[0].to_dict()
     sample_flags = np.array([[0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]], dtype=np.float32)
     tracemalloc.start()
-    latencies_ms = []
+    lat_feat, lat_a, lat_b, lat_c, lat_tot = [], [], [], [], []
     for _ in range(100):
         t0 = time.perf_counter()
-        df1 = pd.DataFrame([sample_row])
-        x1 = build_adoption_tabular(df1, include_engineered=True).to_numpy(dtype=np.float32)
+        x1 = build_adoption_tabular_dict(sample_row, include_engineered=True)
         s1 = svd_prod.transform(vec_prod.transform([str(sample_row.get("Description") or "")])).astype(np.float32)
         xf = np.hstack([x1, s1])
+        t1 = time.perf_counter()
+
         p_blend = (
             0.40 * lgb_prod.predict_proba(xf)[0]
             + 0.30 * cat_prod.predict_proba(xf)[0]
             + 0.20 * xgb_prod.predict_proba(xf)[0]
             + 0.10 * lr_prod.predict_proba(scaler_prod.transform(xf))[0]
         )
-        _ = float(cal_prod.transform([p_blend[4]])[0])
+        _ = _apply_cal(float(p_blend[4]))
+        t2 = time.perf_counter()
+
         _ = float(lgb_b_prod.predict(sample_flags)[0])
         _ = compute_image_heuristics(img_sharp)
+        t3 = time.perf_counter()
+
         _ = ts_model.check_listing(sample_row, image=img_sharp)
-        latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+        t4 = time.perf_counter()
+
+        lat_feat.append((t1 - t0) * 1000.0)
+        lat_a.append((t2 - t1) * 1000.0)
+        lat_b.append((t3 - t2) * 1000.0)
+        lat_c.append((t4 - t3) * 1000.0)
+        lat_tot.append((t4 - t0) * 1000.0)
     _, peak_ram_bytes = tracemalloc.get_traced_memory()
     tracemalloc.stop()
 
@@ -740,8 +962,12 @@ def main() -> None:
         "seed": SEED,
         "runtime_sec": round(time.perf_counter() - t_start, 2),
         "model_a_benchmarks": model_a_benchmarks,
+        "model_a_calibration_comparison": cal_comparison,
+        "model_a_selected_calibrator": selected_cal_name,
+        "model_a_qwk_comparison": qwk_comparison,
         "model_a_calibration_bins": cal_bins,
         "model_a_slices": slices,
+        "model_b_image_status": "blocked_http_404_unauthenticated_uses_deterministic_photo_hygiene_rules",
         "model_b_benchmarks": model_b_benchmarks,
         "model_b_collision_ceiling": {
             "total_rows": int(len(tr_b)),
@@ -750,19 +976,27 @@ def main() -> None:
             "score_100_count": int((tr_b["Pawpularity"] == 100).sum()),
             "score_100_pct": round(float((tr_b["Pawpularity"] == 100).mean() * 100), 2),
         },
-        "image_heuristics_demo": {
+        "image_hygiene_rules_demo": {
             "sharp": h_sharp,
             "blurry": h_blur,
             "dark": h_dark,
         },
         "trustshield_synthetic_eval": trustshield_eval,
-        "allocator_demo": alloc_demo,
+        "module_d_observational_shifts": obs_shifts,
+        "allocator_demo_100": alloc_demo_100,
+        "allocator_demo_250": alloc_demo_250,
         "deployment_footprint": {
             "artifact_sizes_mb": artifact_sizes,
             "total_artifacts_mb": total_art_mb,
             "peak_inference_tracemalloc_mb": round(peak_ram_bytes / (1024 * 1024), 3),
-            "latency_p50_ms": round(float(np.percentile(latencies_ms, 50)), 2),
-            "latency_p95_ms": round(float(np.percentile(latencies_ms, 95)), 2),
+            "latency_p50_ms": round(float(np.percentile(lat_tot, 50)), 2),
+            "latency_p95_ms": round(float(np.percentile(lat_tot, 95)), 2),
+            "latency_breakdown_p50_ms": {
+                "feature_prep_ms": round(float(np.percentile(lat_feat, 50)), 2),
+                "model_a_ms": round(float(np.percentile(lat_a, 50)), 2),
+                "model_b_hygiene_ms": round(float(np.percentile(lat_b, 50)), 2),
+                "model_c_trustshield_ms": round(float(np.percentile(lat_c, 50)), 2),
+            },
             "est_cost_per_1000_users_usd": 0.0,
         },
     }

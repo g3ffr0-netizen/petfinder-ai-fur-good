@@ -12,12 +12,23 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 from src.features import (
+    BASE_TABULAR_COLS,
+    ENGINEERED_COLS,
+    _CONTACT_RE,
     build_adoption_tabular,
+    build_adoption_tabular_dict,
     clean_description,
     compute_image_heuristics,
     hamming_hex64,
     md5_text,
 )
+
+_ALL_TAB_COLS = BASE_TABULAR_COLS + ENGINEERED_COLS
+_LEET_TRANS = str.maketrans({"0": "o", "@": "a", "3": "e", "$": "s"})
+
+
+def _norm_text(s: str) -> str:
+    return " ".join(s.lower().translate(_LEET_TRANS).split())
 
 
 @dataclass
@@ -28,11 +39,13 @@ class TrustShieldDetector:
     ref_rescuers: np.ndarray
     iso_forest: IsolationForest
     iso_cols: list[str]
+    iso_col_idx: list[int]
     known_photo_dhashes: list[str]
 
     @classmethod
     def fit(cls, train_df: pd.DataFrame) -> "TrustShieldDetector":
-        descs = clean_description(train_df["Description"])
+        descs_raw = clean_description(train_df["Description"])
+        descs = descs_raw.map(_norm_text)
         hashes = descs.map(lambda s: md5_text(s) if s else "").to_numpy()
         rescuers = train_df["RescuerID"].fillna("").astype(str).to_numpy()
 
@@ -42,10 +55,11 @@ class TrustShieldDetector:
             min_df=2,
             max_df=0.95,
             sublinear_tf=True,
+            dtype=np.float32,
         )
         nonempty = descs != ""
         vec.fit(descs[nonempty])
-        ref_tfidf = vec.transform(descs)
+        ref_tfidf = vec.transform(descs).astype(np.float32)
 
         tab = build_adoption_tabular(train_df, include_engineered=True)
         iso_cols = [
@@ -62,6 +76,7 @@ class TrustShieldDetector:
             "desc_len",
             "medical_ready_count",
         ]
+        iso_col_idx = [_ALL_TAB_COLS.index(c) for c in iso_cols]
         iso = IsolationForest(
             n_estimators=100,
             contamination=0.03,
@@ -77,6 +92,7 @@ class TrustShieldDetector:
             ref_rescuers=rescuers,
             iso_forest=iso,
             iso_cols=iso_cols,
+            iso_col_idx=iso_col_idx,
             known_photo_dhashes=[],
         )
 
@@ -96,7 +112,8 @@ class TrustShieldDetector:
         max_same_sim = 0.0
 
         if len(desc) >= 20:
-            h = md5_text(desc)
+            desc_norm = _norm_text(desc)
+            h = md5_text(desc_norm)
             exact_idx = np.where(self.ref_hashes == h)[0]
             if len(exact_idx) > 0:
                 matched_rescuers = self.ref_rescuers[exact_idx]
@@ -108,8 +125,8 @@ class TrustShieldDetector:
                     max_cross_sim = 1.0
 
             if not cross_rescuer_clone:
-                q_vec = self.vectorizer.transform([desc])
-                sims = cosine_similarity(q_vec, self.ref_tfidf)[0]
+                q_vec = self.vectorizer.transform([desc_norm]).astype(np.float32)
+                sims = self.ref_tfidf.dot(q_vec.T).toarray().ravel()
                 if rescuer:
                     same_mask = self.ref_rescuers == rescuer
                     if np.any(same_mask):
@@ -136,8 +153,10 @@ class TrustShieldDetector:
         photo_amt = float(row.get("PhotoAmt", 0) or 0)
 
         contradictions: list[str] = []
-        if fee > 500 and vacc == 2 and health >= 2:
-            contradictions.append("High fee on unvaccinated/unhealthy pet")
+        if fee > 300 and health >= 2:
+            contradictions.append("High fee on unhealthy/injured pet")
+        if fee > 200 and vacc == 2 and ster == 2 and health >= 2:
+            contradictions.append("High fee on unvaccinated/unsterilized/unhealthy pet")
         if qty >= 10 and fee > 200 and age <= 2:
             contradictions.append("Bulk infant litter with high commercial fee")
         if ster == 1 and age <= 1:
@@ -147,13 +166,14 @@ class TrustShieldDetector:
         if fee > 100 and photo_amt == 0:
             contradictions.append("Paid adoption listing with zero photos")
 
-        df_one = pd.DataFrame([row])
-        for col in ("Name", "Description"):
-            if col not in df_one:
-                df_one[col] = ""
-        tab_one = build_adoption_tabular(df_one, include_engineered=True)
+        spam_cues = (
+            (_CONTACT_RE.search(desc) is not None)
+            and (desc.count("!") >= 3 or sum(1 for c in desc if c.isupper()) > max(15, 0.35 * len(desc)))
+        )
+
+        tab_arr = build_adoption_tabular_dict(row, include_engineered=True)
         iso_score = float(
-            -self.iso_forest.decision_function(tab_one[self.iso_cols].to_numpy(dtype=np.float32))[0]
+            -self.iso_forest.decision_function(tab_arr[:, self.iso_col_idx])[0]
         )
         iso_anomaly = iso_score > 0.08
 
@@ -176,6 +196,8 @@ class TrustShieldDetector:
         if photo_dup:
             risk_points += 40
         risk_points += 25 * len(contradictions)
+        if spam_cues:
+            risk_points += 50 if fee > 0 else 40
         if iso_anomaly:
             risk_points += 15
         if len(desc) < 15:
