@@ -36,6 +36,66 @@ def test_allocator_budget_sweep() -> None:
     assert funded_types == {"photo_retake", "deworming", "vaccination", "sterilization"}
 
 
+def test_knapsack_bundle_leftover_and_trustshield_invariants() -> None:
+    art = load_artifacts(ROOT)
+    batch = art["shelter_batch"]
+    blocked_ids = {"SYN-018", "SYN-019", "SYN-020"}
+
+    # 1. Greedy vs Exact 0/1 Knapsack DP at $150
+    g_all = allocate_milestone_budget(150.0, batch, prioritize_senior_longstay=False, optimizer="greedy")
+    k_all = allocate_milestone_budget(150.0, batch, prioritize_senior_longstay=False, optimizer="knapsack")
+    assert g_all["total_priority_score"] == 6.5488
+    assert k_all["total_priority_score"] == 6.5488
+    assert k_all["allocated_usd"] == 143.0
+
+    # Senior / Long-Stay P4 mode: Exact Knapsack strictly beats Greedy by +17.8%!
+    g_sr = allocate_milestone_budget(150.0, batch, prioritize_senior_longstay=True, optimizer="greedy")
+    k_sr = allocate_milestone_budget(150.0, batch, prioritize_senior_longstay=True, optimizer="knapsack")
+    assert g_sr["total_priority_score"] == 6.7858
+    assert k_sr["total_priority_score"] == 7.9944
+    assert k_sr["milestones_funded"] == 11 and g_sr["milestones_funded"] == 8
+
+    # 2. Full honest stack: Knapsack + Secondary Verified Gaps + 10% Bundle Bonus + $2 Leftover Cards
+    full_all = allocate_milestone_budget(
+        150.0,
+        batch,
+        prioritize_senior_longstay=False,
+        optimizer="knapsack",
+        bundle_bonus_pct=0.10,
+        include_secondary_verified_flags=True,
+        auto_allocate_leftover=True,
+    )
+    assert full_all["allocated_usd"] == 149.0
+    assert full_all["remaining_usd"] == 1.0
+    assert full_all["utilization_pct"] == 99.3
+    assert full_all["milestones_funded"] == 11
+    assert full_all["leftover_cards_funded"] == 3
+    assert full_all["base_priority_score"] == 6.863
+    assert full_all["synergy_bonus_total"] == 0.1366
+    assert full_all["leftover_boost_score"] == 0.7415
+    assert full_all["total_priority_score"] == 7.7411
+    assert full_all["blocked_by_trustshield"] == 3
+    assert blocked_ids.isdisjoint({x["pet_id"] for x in full_all["selected"]})
+
+    full_sr = allocate_milestone_budget(
+        150.0,
+        batch,
+        prioritize_senior_longstay=True,
+        optimizer="knapsack",
+        bundle_bonus_pct=0.10,
+        include_secondary_verified_flags=True,
+        auto_allocate_leftover=True,
+    )
+    assert full_sr["total_priority_score"] == 9.3917
+    assert full_sr["blocked_by_trustshield"] == 3
+    assert blocked_ids.isdisjoint({x["pet_id"] for x in full_sr["selected"]})
+
+    # Verify SYN-011 Rocky's verified Dewormed==2 secondary gap was picked up honestly
+    rocky_items = [x for x in full_all["selected"] if x["pet_id"] == "SYN-011"]
+    assert {x["milestone"] for x in rocky_items} == {"vaccination", "deworming"}
+    assert all(x["synergy_bonus"] > 0 for x in rocky_items)
+
+
 def test_live_inference_and_samples() -> None:
     art = load_artifacts(ROOT)
     clean_res = score_single_listing(art, SAMPLE_LISTINGS["Clean Urgent Dog"])

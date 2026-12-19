@@ -9,7 +9,11 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from src.allocator import MILESTONE_COSTS_USD, MILESTONE_LABELS, allocate_milestone_budget
+from src.allocator import (
+    MILESTONE_COSTS_USD,
+    MILESTONE_LABELS,
+    allocate_milestone_budget,
+)
 from src.app_helpers import (
     MAX_DESC_CHARS,
     MAX_NAME_CHARS,
@@ -115,23 +119,76 @@ with tab1:
             key="alloc_species_filter",
         )
 
+    c_opt1, c_opt2, c_opt3, c_opt4 = st.columns([1.4, 1, 1, 1], vertical_alignment="bottom")
+    with c_opt1:
+        optimizer_label = st.segmented_control(
+            "Optimizer Algorithm",
+            options=["Exact Knapsack (0/1 DP)", "Greedy Ratio"],
+            default="Exact Knapsack (0/1 DP)",
+            key="alloc_optimizer_mode",
+        )
+    with c_opt2:
+        bundle_on = st.toggle(
+            "Bundle Bonus (+10%)",
+            value=True,
+            key="alloc_bundle_bonus",
+            help="Rewards funding 2+ paired care milestones on the same verified PASS pet.",
+        )
+    with c_opt3:
+        secondary_on = st.toggle(
+            "Verified Secondary Gaps",
+            value=True,
+            key="alloc_secondary_gaps",
+            help="Surfaces unmet Dewormed==2 / PhotoAmt<=1 / Vaccinated==2 flags already present in PASS rows (never touches HOLD_REVIEW).",
+        )
+    with c_opt4:
+        leftover_on = st.toggle(
+            "Auto-Allocate Leftover ($2 Cards)",
+            value=True,
+            key="alloc_leftover_cards",
+            help="Routes idle leftover dollars to $2 digital Rescue Card boosts for top unfunded PASS pets (0.40x p4 share).",
+        )
+
+    opt_key = "knapsack" if (optimizer_label or "Exact Knapsack (0/1 DP)").startswith("Exact") else "greedy"
+    bonus_pct = 0.10 if bundle_on else 0.0
+
     alloc = allocate_milestone_budget(
         budget_usd=float(budget_usd),
         candidates=shelter_batch,
         prioritize_senior_longstay=(priority_mode == "Prioritize Senior / Long-Stay (P4)"),
         species_filter=species_filter or "All",
+        optimizer=opt_key,
+        bundle_bonus_pct=bonus_pct,
+        include_secondary_verified_flags=secondary_on,
+        auto_allocate_leftover=leftover_on,
     )
 
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Budget Utilized", f"${alloc['allocated_usd']:.2f}", f"${alloc['remaining_usd']:.2f} left", delta_color="off")
-    m2.metric("Milestones Funded", str(alloc["milestones_funded"]))
-    m3.metric("Total Priority Score", f"{alloc['total_priority_score']:.2f}")
+    m1.metric(
+        "Budget Utilized",
+        f"${alloc['allocated_usd']:.2f}",
+        f"${alloc['remaining_usd']:.2f} left · {alloc['utilization_pct']:.1f}%",
+        delta_color="off",
+    )
+    funded_label = (
+        f"{alloc['milestones_funded']} + {alloc['leftover_cards_funded']} cards"
+        if alloc["leftover_cards_funded"] > 0
+        else str(alloc["milestones_funded"])
+    )
+    m2.metric("Milestones Funded", funded_label)
+    m3.metric(
+        "Total Priority Score",
+        f"{alloc['total_priority_score']:.2f}",
+        f"Base {alloc['base_priority_score']:.2f} · Syn +{alloc['synergy_bonus_total']:.2f} · Cards +{alloc['leftover_boost_score']:.2f}",
+        delta_color="off",
+    )
     m4.metric("TrustShield Blocked", str(alloc["blocked_by_trustshield"]))
 
+    algo_label = "Exact 0/1 Multiple-Choice Knapsack DP" if opt_key == "knapsack" else "Greedy Marginal Ratio"
     mode_label = (
-        "Priority Score (Senior / Long-Stay P4 boost)"
+        f"{algo_label} · Senior / Long-Stay P4 boost"
         if priority_mode == "Prioritize Senior / Long-Stay (P4)"
-        else "Priority Score per Dollar (priority_score / cost_usd)"
+        else f"{algo_label} · All Safe Milestones"
     )
     st.caption(f"Ranking mode: **{mode_label}** — {alloc['confounding_note']}")
 
@@ -146,9 +203,16 @@ with tab1:
                         "Species": x["species"],
                         "Age (m)": x["age_months"],
                         "Milestone": MILESTONE_LABELS.get(x["milestone"], x["milestone"]),
+                        "Source": (
+                            "$2 Leftover Card"
+                            if x.get("is_leftover_card")
+                            else ("Verified Gap" if x.get("is_secondary_flag") else "Primary")
+                        ),
                         "Cost ($)": x["cost_usd"],
                         "Long-Stay P4": x["baseline_p4"],
-                        "Priority Score": x["priority_score"],
+                        "Base Score": x["base_score"],
+                        "Synergy Bonus": x["synergy_bonus"],
+                        "Total Score": x["priority_score"],
                         "Obs. Within-Rescuer Tag*": x.get("within_rescuer_obs_shift", 0.0),
                     }
                     for x in alloc["selected"]
@@ -157,7 +221,8 @@ with tab1:
             st.dataframe(df_sel, hide_index=True, width="stretch")
             st.caption(
                 "*Obs. Within-Rescuer Tag shows historical PetFinder.my associational shift controlling for RescuerID "
-                "(NOT causal; negative values for vaccination/sterilization reflect older-pet selection)."
+                "(NOT causal; negative values for vaccination/sterilization reflect older-pet selection). "
+                "Bundle bonus (+10%) & $2 Rescue Card share (0.40x p4) are displayed separately from Base Score."
             )
         else:
             st.warning("Increase budget or broaden filters to fund eligible milestones.")
@@ -169,8 +234,9 @@ with tab1:
             "deworming": "Deworm ($12)",
             "vaccination": "Vaccine ($25)",
             "sterilization": "Sterilize ($60)",
+            "rescue_card_boost": "Card ($2)",
         }
-        counts_by_ms = {k: 0.0 for k in MILESTONE_COSTS_USD}
+        counts_by_ms = {k: 0.0 for k in [*MILESTONE_COSTS_USD.keys(), "rescue_card_boost"]}
         for x in alloc["selected"]:
             counts_by_ms[x["milestone"]] = counts_by_ms.get(x["milestone"], 0.0) + float(x["cost_usd"])
         chart_rows = [{"Milestone": short_labels[k], "Allocated ($)": round(v, 2)} for k, v in counts_by_ms.items()]
@@ -217,7 +283,16 @@ with tab1:
                 if not ok_p:
                     st.error(msg_p)
                 else:
-                    sim_alloc = allocate_milestone_budget(clean_amt, shelter_batch, prioritize_senior_longstay=(priority_mode == "Prioritize Senior / Long-Stay (P4)"), species_filter=species_filter or "All")
+                    sim_alloc = allocate_milestone_budget(
+                        clean_amt,
+                        shelter_batch,
+                        prioritize_senior_longstay=(priority_mode == "Prioritize Senior / Long-Stay (P4)"),
+                        species_filter=species_filter or "All",
+                        optimizer=opt_key,
+                        bundle_bonus_pct=bonus_pct,
+                        include_secondary_verified_flags=secondary_on,
+                        auto_allocate_leftover=leftover_on,
+                    )
                     receipt_id = hashlib.sha256(f"{clean_amt}:{sponsor_org}:{time.time()}".encode()).hexdigest()[:10].upper()
                     st.session_state["sandbox_receipt"] = {
                         "receipt_id": f"SBX-{receipt_id}",
@@ -225,15 +300,19 @@ with tab1:
                         "pledge_usd": clean_amt,
                         "allocated_usd": sim_alloc["allocated_usd"],
                         "milestones_funded": sim_alloc["milestones_funded"],
+                        "leftover_cards_funded": sim_alloc["leftover_cards_funded"],
+                        "total_priority_score": sim_alloc["total_priority_score"],
                         "items": [f"{x['pet_id']} ({x['milestone']} ${x['cost_usd']:.0f})" for x in sim_alloc["selected"][:6]],
                     }
 
         if st.session_state["sandbox_receipt"]:
             rec = st.session_state["sandbox_receipt"]
+            card_note = f" + {rec['leftover_cards_funded']} Rescue Cards" if rec.get("leftover_cards_funded", 0) > 0 else ""
+            score_note = f" | Priority Score: {rec['total_priority_score']:.2f}" if "total_priority_score" in rec else ""
             st.success(
                 f"SANDBOX RECEIPT `{rec['receipt_id']}` — NO MONEY CHARGED | "
                 f"Sponsor: {rec['sponsor']} | Pledge: ${rec['pledge_usd']:.2f} | "
-                f"Allocated: ${rec['allocated_usd']:.2f} across {rec['milestones_funded']} verified milestones.",
+                f"Allocated: ${rec['allocated_usd']:.2f} across {rec['milestones_funded']} verified milestones{card_note}{score_note}.",
                 title="Simulated Ledger Receipt Issued",
             )
 
